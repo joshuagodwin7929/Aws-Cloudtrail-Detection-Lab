@@ -1,0 +1,1 @@
+eventSource:sts.amazonaws.com AND eventName:GetSessionToken AND sessionDurationSeconds:>43200

@@ -1,0 +1,179 @@
+# Detection Validation Results
+
+Each rule was tested the same way: predict the hit count from the hunt, run the compiled query in Kibana Discover (Lucene mode, time range 2017 to 2021), and compare. All times are UTC.
+
+## Summary
+
+| Rule | Predicted | Actual | What the hits were |
+|---|---|---|---|
+| EC2 launch in unapproved region | about 2,884 | 2,884 | Attacker launch attempts outside us-east-1 and us-west-2 |
+| IAM credential report | about 1,855 after tuning | 1,855 | `user/backup` and `user/Level6` |
+| STS session with extended duration | 4 | 4 | All four from the leaked `backup` key |
+
+## Rule 1: EC2 launch in an unapproved region
+
+[`aws_ec2_runinstances_unapproved_region.yml`](../rules/sigma/aws_ec2_runinstances_unapproved_region.yml) | T1535, T1496 | High
+
+The approved regions are us-east-1 and us-west-2, the two regions the account used legitimately in the data. In a real job the cloud team would give me this list.
+
+**Tag fix.** My first `sigma check` flagged `attack.defense-evasion` as an invalid tag. MITRE renamed TA0005 to Stealth, so I changed it to `attack.stealth`.
+
+![sigma check tag issue](evidence/06-rule-1-unapproved-region/01-sigma-check-defense-evasion-tag-issue.png)
+![sigma check clean](evidence/06-rule-1-unapproved-region/02-sigma-check-clean-with-stealth-tag.png)
+
+**Test.** In the hunt, us-east-1 (7.8%) and us-west-2 (6.5%) were about 14% of the 3,366 `RunInstances` events, so I expected about 2,884 hits. My first run failed with a parse error because the search bar was still in KQL mode, and KQL doesn't understand the `\-` escapes Lucene uses. In Lucene mode: 2,884.
+
+![KQL parse error](evidence/06-rule-1-unapproved-region/03-kql-mode-parse-error.png)
+![2,884 hits](evidence/06-rule-1-unapproved-region/04-lucene-2884-hits.png)
+
+The two owner launches from February 2017 are gone from the histogram, because both were in us-west-2.
+
+**I kept failed attempts on purpose.** Every attacker `RunInstances` call in this data failed. A rule that dropped events with an `errorCode` would have stayed silent through the whole campaign.
+
+**Blind spot.** 3,366 minus 2,884 is 482 attacker attempts inside the approved regions. This rule can't see them. A second rule on very large instance types in any region would cover them.
+
+## Rule 2: IAM credential report generated or retrieved
+
+[`aws_iam_credential_report_generated.yml`](../rules/sigma/aws_iam_credential_report_generated.yml) | T1087.004 | Medium
+
+**My first draft was broken.** I built it from Rule 1 and copied the region filter across. IAM is a global service and CloudTrail records it in us-east-1, so excluding us-east-1 would have removed every IAM event. `sigma check` would have passed it and it would never have alerted. I also only matched `GenerateCredentialReport`. `GetCredentialReport` is the call that actually downloads the report, so I added it.
+
+![first draft](evidence/07-rule-2-credential-report/01-first-draft-copied-region-filter.png)
+![corrected rule](evidence/07-rule-2-credential-report/02-corrected-rule-check-and-convert.png)
+
+**First test: 1,859 hits,** 96.5% Generate and 3.5% Get.
+
+![1,859 hits](evidence/07-rule-2-credential-report/03-1859-hits-all-us-east-1.png)
+![Generate vs Get](evidence/07-rule-2-credential-report/04-generate-vs-get-split.png)
+
+| Identity | Share | Verdict |
+|---|---|---|
+| `user/backup` | 94.8% | The leaked key |
+| `user/Level6` | 4.9% | A second compromised user, a new finding |
+| `assumed-role/Cloudsploit/cloudsploit_scan` | 0.2% | A security scanner. Legitimate |
+
+![identities](evidence/07-rule-2-credential-report/05-identities-backup-level6-cloudsploit.png)
+
+**Tuning out the scanner.** I filtered the CloudSploit role by its exact ARN. I kept the filter narrow on purpose: anyone who can assume an allow-listed role is invisible to the rule.
+
+0.2% of 1,859 is about 4 events, so I expected about 1,855. I got 0.
+
+![tuned filter](evidence/07-rule-2-credential-report/06-tuned-filter-convert.png)
+![0 hits](evidence/07-rule-2-credential-report/07-text-field-filter-0-hits.png)
+
+`userIdentity.arn` is a `text` field. Elasticsearch splits text into words, so the ARN became `arn`, `aws`, `sts` and so on, and `NOT (...)` excluded every event containing any of them. Against the `.keyword` field the result was 1,855, exactly 4 fewer.
+
+![1,855 hits](evidence/07-rule-2-credential-report/08-keyword-field-1855-hits.png)
+
+| Version | Hits |
+|---|---|
+| Before tuning | 1,859 |
+| Tuned, `text` field | 0 (broken) |
+| Tuned, `.keyword` field | 1,855 |
+
+I didn't edit the rule to say `.keyword`. The rule keeps the CloudTrail field name, and my Sigma pipeline maps it, so every conversion gets it right.
+
+![pipeline mapping](evidence/07-rule-2-credential-report/09-sigma-pipeline-keyword-mapping.png)
+
+## Rule 3: STS session token with extended duration
+
+[`aws_sts_long_session_token.yml`](../rules/sigma/aws_sts_long_session_token.yml) | T1550.001 | Medium
+
+**Baseline first.** Before writing the rule I checked what normal looks like across all 89 `GetSessionToken` events:
+
+| Duration requested | Count |
+|---|---|
+| 43200 (12 hours) | 39 |
+| Not set (defaults to 12 hours) | 34 |
+| 14400 (4 hours) | 11 |
+| **129600 (36 hours, the maximum)** | **4** |
+| 900 (15 minutes) | 1 |
+
+| Identity | Count |
+|---|---|
+| root | 35 |
+| user/backup | 33 |
+| user/Level6 | 17 |
+| assumed-role/SummitRouteAudit/audit | 2 |
+| user/piper | 1 |
+| assumed-role/flaws/i-aa2d3b42e5c6e801a | 1 |
+
+![baseline](evidence/08-rule-3-long-session/01-getsessiontoken-baseline-durations.png)
+
+82% of sessions are 12 hours or less. 36-hour sessions are rare, which makes them worth an alert.
+
+**The text comparison problem.** `requestParameters` is `flattened`, so `durationSeconds` is stored as text. Elasticsearch refused an open-ended range on it. With both bounds, "greater than 43200" returned exactly one event: the 15-minute session. As text, `"900"` starts with 9, which sorts after 4. `"129600"` starts with 1, which sorts before it. The rule would have alerted on the safest session and missed every attacker one.
+
+![range needs both bounds](evidence/08-rule-3-long-session/02-flattened-range-needs-both-bounds.png)
+![text range matches 900](evidence/08-rule-3-long-session/03-text-range-matches-900-misses-129600.png)
+
+**Fix.** I added a numeric `sessionDurationSeconds` field to the index, created the `cloudtrail-enrich` ingest pipeline to fill it, and ran it over the 89 existing events. The same comparison on the number returned 4 hits, all 129600.
+
+![mapping](evidence/08-rule-3-long-session/04-numeric-field-mapping-added.png)
+![ingest pipeline](evidence/08-rule-3-long-session/05-ingest-pipeline-created.png)
+![update by query](evidence/08-rule-3-long-session/06-update-by-query-89-events.png)
+![4 hits](evidence/08-rule-3-long-session/07-numeric-range-4-hits.png)
+
+The rule uses the CloudTrail field `requestParameters.durationSeconds|gt: 43200`, and my Sigma pipeline maps it to `sessionDurationSeconds`.
+
+![pipeline](evidence/08-rule-3-long-session/08-sigma-pipeline-duration-mapping.png)
+![rule check and convert](evidence/08-rule-3-long-session/09-rule-check-and-convert.png)
+
+**Test: 4 hits, as predicted.** All four came from `user/backup`.
+
+![4 hits in Kibana](evidence/08-rule-3-long-session/10-kibana-4-hits.png)
+![all from backup](evidence/08-rule-3-long-session/11-all-4-from-user-backup.png)
+![source IPs](evidence/08-rule-3-long-session/12-two-source-ips.png)
+
+| Time | Source IP | Session key issued |
+|---|---|---|
+| 9 Apr 2018, 03:42:38 | 206.253.241.255 | ASIAUAFHU71RXMFVTIUL |
+| 9 Apr 2018, 12:16:30 | 206.253.241.255 | ASIAAC8W847301T6NWWK |
+| 9 Apr 2018, 12:18:04 | 206.253.241.255 | ASIAAB8FM7ZTRAB5YXZT |
+| 16 Apr 2018, 06:59:20 | 155.63.17.217 | ASIAGD2JRX0V6RJGWR59 (the cryptomining session) |
+
+4 of 4 malicious. The rule also found a second attacker IP the hunt had missed.
+
+**Following a new session key.** I pivoted on `ASIAUAFHU71RXMFVTIUL` and got 0 hits. To check my query wasn't the problem, I ran the same query on the known key `ASIAGD2JRX0V6RJGWR59` and got 5,399 hits. Then I searched all 20 raw files with `grep`. The key appears once, in file 00, in the response that created it.
+
+![0 hits](evidence/08-rule-3-long-session/13-new-session-key-0-hits.png)
+![control 5,399](evidence/08-rule-3-long-session/14-control-key-5399-hits.png)
+![grep all files](evidence/08-rule-3-long-session/15-grep-all-20-files.png)
+
+So the session has no logged activity. CloudTrail doesn't log S3 data reads by default, so that doesn't prove it was never used.
+
+## Live alert (Rule 3)
+
+The rule runs in Kibana alongside my four AD lab rules. Settings: [`kibana-rule.md`](kibana-rule.md).
+
+![rules page before](evidence/09-live-alert/01-rules-page-4-ad-rules.png)
+![create rule query](evidence/09-live-alert/02-create-rule-query.png)
+![create rule actions](evidence/09-live-alert/03-create-rule-actions.png)
+![five rules enabled](evidence/09-live-alert/04-five-rules-enabled.png)
+
+The data is from 2018, so a rule looking at the last 5 minutes never sees it. To prove the alert path end to end, I replayed the real attacker event:
+
+1. Pulled the 16 April 2018 `GetSessionToken` event (eventID `8df0091f-47aa-4c97-822a-7aa1a0020559`)
+2. Set `eventTime` to the current time, prefixed the eventID with `replay-`, and added `labels.replay: true`
+3. Indexed it through the `cloudtrail-enrich` pipeline
+
+![pull event](evidence/09-live-alert/05-replay-pull-original-event.png)
+![copy with current time](evidence/09-live-alert/06-replay-copy-with-current-time.png)
+![indexed](evidence/09-live-alert/07-replay-event-indexed.png)
+
+| Time (8 Dec 2026) | What happened |
+|---|---|
+| 14:59:45 | Replayed event's `eventTime`. Indexed seconds later |
+| 15:01:20 | Rule alerted and the Server Log action wrote the alert |
+| A few minutes later | Event left the 5-minute window and the alert showed as Recovered |
+
+About 95 seconds from ingestion to alert, which fits a rule that runs every minute.
+
+![alert recovered](evidence/09-live-alert/08-rule-alert-recovered.png)
+![server log](evidence/09-live-alert/09-server-log-alert-fired.png)
+
+My first check of the Kibana log found nothing, because I only searched the last 10 minutes and the alert had fired about 30 minutes earlier. Searching the last 2 hours found it.
+
+Afterwards I deleted the replayed event by its `labels.replay` tag. The index went back to exactly 100,000 events.
+
+![cleanup](evidence/09-live-alert/10-replay-event-cleaned-up.png)

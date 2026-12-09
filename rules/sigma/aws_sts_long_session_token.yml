@@ -1,0 +1,29 @@
+title: AWS STS Session Token Requested With Extended Duration
+id: c323f2f0-507e-4ce5-b071-bed16dc29740
+status: test
+description: |
+    Detects GetSessionToken calls requesting a session longer than the 12-hour
+    default. Attackers holding stolen long-term keys request the maximum duration
+    (36 hours) so their temporary credentials keep working even after the
+    original access key is deleted.
+references:
+    - https://attack.mitre.org/techniques/T1550/001/
+author: Okunnuwa Joshua Godwin
+date: 2026-12-08
+tags:
+    - attack.lateral-movement
+    - attack.t1550.001
+logsource:
+    product: aws
+    service: cloudtrail
+    definition: 'requestParameters.durationSeconds must be indexed as a number. In my lab it sits inside a flattened field, so an ingest pipeline copies it to sessionDurationSeconds (see pipelines/elasticsearch/).'
+detection:
+    selection:
+        eventSource: sts.amazonaws.com
+        eventName: GetSessionToken
+        requestParameters.durationSeconds|gt: 43200
+    condition: selection
+falsepositives:
+    - Engineers or automation deliberately requesting long sessions for
+      long-running jobs.
+level: medium

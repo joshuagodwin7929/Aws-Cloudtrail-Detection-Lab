@@ -1,0 +1,38 @@
+title: AWS EC2 Instance Launch in Unapproved Region
+id: c9e62269-4f00-4403-9e90-45e4275fb236
+status: test
+description: |
+    Detects attempts to launch EC2 instances outside the organisation's approved
+    regions. Attackers with stolen credentials often spray RunInstances across
+    every region to maximise cryptomining capacity and avoid monitored regions.
+    Failed attempts are kept on purpose: in the flaws.cloud data every attacker
+    RunInstances call failed, so filtering on errorCode would hide the campaign.
+references:
+    - https://attack.mitre.org/techniques/T1535/
+    - https://attack.mitre.org/techniques/T1496/
+author: Okunnuwa Joshua Godwin
+date: 2026-12-07
+modified: 2026-12-08
+tags:
+    - attack.stealth
+    - attack.t1535
+    - attack.impact
+    - attack.t1496
+logsource:
+    product: aws
+    service: cloudtrail
+detection:
+    selection:
+        eventSource: ec2.amazonaws.com
+        eventName: RunInstances
+    filter_approved_regions:
+        awsRegion:
+            - us-east-1
+            - us-west-2
+    condition: selection and not filter_approved_regions
+falsepositives:
+    - Planned expansion into a new region not yet added to the approved list.
+    - The approved list here (us-east-1, us-west-2) comes from the account's own
+      legitimate activity in the dataset. In a real environment it comes from the
+      cloud team.
+level: high

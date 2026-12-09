@@ -1,0 +1,27 @@
+{
+  "index_patterns": ["flaws-cloudtrail*"],
+  "template": {
+    "settings": {
+      "number_of_replicas": 0,
+      "index.mapping.total_fields.limit": 2000
+    },
+    "mappings": {
+      "date_detection": false,
+      "properties": {
+        "eventTime":              { "type": "date" },
+        "apiVersion":             { "type": "keyword" },
+        "eventName":              { "type": "keyword" },
+        "eventSource":            { "type": "keyword" },
+        "errorCode":              { "type": "keyword" },
+        "awsRegion":              { "type": "keyword" },
+        "sourceIPAddress":        { "type": "keyword" },
+        "userAgent":              { "type": "keyword" },
+        "requestParameters":      { "type": "flattened" },
+        "responseElements":       { "type": "flattened" },
+        "additionalEventData":    { "type": "flattened" },
+        "serviceEventDetails":    { "type": "flattened" },
+        "sessionDurationSeconds": { "type": "long" }
+      }
+    }
+  }
+}

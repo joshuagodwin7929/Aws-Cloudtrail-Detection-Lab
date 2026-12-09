@@ -1,0 +1,11 @@
+{
+  "description": "Copy GetSessionToken duration into a numeric field",
+  "processors": [
+    {
+      "script": {
+        "if": "ctx.requestParameters != null && ctx.requestParameters.durationSeconds != null",
+        "source": "ctx.sessionDurationSeconds = Long.parseLong(ctx.requestParameters.durationSeconds.toString())"
+      }
+    }
+  ]
+}

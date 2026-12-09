@@ -1,0 +1,126 @@
+# Aws-Cloudtrail-Detection-Lab
+
+![Validate Sigma rules](https://github.com/joshuagodwin7929/Aws-Cloudtrail-Detection-Lab/actions/workflows/validate-rules.yml/badge.svg)
+
+By OKUNNUWA JOSHUA GODWIN | [LinkedIn](https://www.linkedin.com/in/okunnuwa-joshua-godwin)
+
+I loaded real AWS CloudTrail logs from an attacked account into my Elastic SIEM, hunted through them to reconstruct what happened, then turned what I found into three Sigma detections. I tested each rule against the data with a predicted hit count, and deployed one as a live Kibana alert that fired on a replayed attacker event.
+
+The logs are the public [flaws.cloud CloudTrail dataset](https://summitroute.com/downloads/flaws_cloudtrail_logs.tar) from Summit Route: 1.9 million events from a deliberately vulnerable AWS account that people attacked for over three years. flaws.cloud is a hacking challenge, so its credentials were meant to be found. The pattern it leaves is the same as a real key leaked on public GitHub: many unrelated people abusing one key.
+
+If you only read one file, read the investigation: [`investigation/investigation-report.md`](investigation/investigation-report.md).
+
+## Results
+
+| What | Result |
+|---|---|
+| Events loaded | 100,000 (file 00 of 20) |
+| Root cause | A long-term IAM access key exposed for at least 7 months and never rotated |
+| Scope of the leaked key | 18,884 API calls from 423 distinct IPs and 748 distinct client tools |
+| Cryptomining attempt | 3,366 `RunInstances` calls, almost all in April 2018. 0 attacker instances launched |
+| Detections | 3 Sigma rules, each tested against a predicted hit count |
+| Live alert | Replayed attacker event raised an alert about 95 seconds after ingestion |
+
+| Rule | ATT&CK | Hits on the data | Validation |
+|---|---|---|---|
+| [`aws_ec2_runinstances_unapproved_region.yml`](rules/sigma/aws_ec2_runinstances_unapproved_region.yml) | [T1535](https://attack.mitre.org/techniques/T1535/), [T1496](https://attack.mitre.org/techniques/T1496/) | 2,884 | ✅ Matched prediction, owner launches excluded |
+| [`aws_iam_credential_report_generated.yml`](rules/sigma/aws_iam_credential_report_generated.yml) | [T1087.004](https://attack.mitre.org/techniques/T1087/004/) | 1,855 | ✅ Found two compromised users, scanner tuned out |
+| [`aws_sts_long_session_token.yml`](rules/sigma/aws_sts_long_session_token.yml) | [T1550.001](https://attack.mitre.org/techniques/T1550/001/) | 4 | ✅ 4 of 4 malicious. ✅ Live alert fired on replay |
+
+Per-rule detail and evidence: [`validation/detection-results.md`](validation/detection-results.md).
+
+## What I got wrong first, and how I found it
+
+Every one of these passed `sigma check`. Only comparing real results against a number I predicted first exposed them.
+
+1. **Elasticsearch guessed a field type and rejected events.** It saw an early `apiVersion` value like `2006-03-01`, decided the field was a date, then rejected later values like `2016_11_25`. I turned off `date_detection` and mapped the field myself.
+2. **I loaded the data twice.** The count came back as 199,902 instead of 100,000. I only caught it because I compared the count against the source file. I deleted the index and loaded once.
+3. **I copied a region filter into a rule where it made no sense.** My first draft of the credential report rule excluded us-east-1. IAM is a global service and CloudTrail records it in us-east-1, so the rule would never have fired.
+4. **My filter matched everything instead of 4 events.** I filtered out a scanner role by its ARN on a `text` field. Elasticsearch splits text fields into words, so `NOT (arn ...)` excluded every event that contained "arn" or "aws". Expected about 1,855 hits, got 0. The fix was the `.keyword` field, mapped in my Sigma pipeline.
+5. **"Greater than 12 hours" caught the safest session and missed the attacker.** The session duration sits inside a `flattened` field, so its values compare as text. As text, `"900"` is greater than `"43200"` and `"129600"` is smaller. I added an ingest pipeline that copies the value into a real number field.
+6. **MITRE renamed a tactic.** `sigma check` flagged `attack.defense-evasion` as invalid. TA0005 is now Stealth, so the tag is `attack.stealth`.
+7. **I nearly concluded the alert never fired.** My first log search covered the last 10 minutes, and the alert had fired 30 minutes earlier. Widening the window found it.
+
+The main thing I took from this: a rule that passes validation can still be completely broken. Predict the number, run it, compare.
+
+## What I can't tell you yet
+
+- **What one of the attacker's session keys did.** A second attacker IP minted a 36-hour session key that has no logged activity anywhere in the 1.9 million events. CloudTrail doesn't record S3 data reads (`GetObject`) by default, so I can't rule out that it was used to download data.
+- **Anything outside file 00.** I loaded 100,000 of 1.9 million events. "First seen" in this repo means first seen in the data I loaded.
+- **How these rules behave on a real account.** This is one account with no normal business traffic to compare against.
+
+## What I built
+
+### Lab
+
+Elastic Stack 8.12 on Docker Compose, on my `siem-lab` Ubuntu 22.04 VM. It's the same SIEM that runs my four Active Directory alert rules, so it now watches both my AD lab and this cloud data.
+
+Getting the data in took some fixing first. The VM's disk was 91% full, which is past the point where Elasticsearch stops placing new data. VMware wouldn't expand the disk because the VM had a snapshot, so I added a second 40 GB disk and joined it to the root volume with LVM (`pvcreate`, `vgextend`, `lvextend -r`), taking `/` from 18 GB to 58 GB without losing anything. The dataset download then failed on DNS, because the VM uses my domain controller as its only DNS server and the DC was off. Details: [`validation/lab-setup-notes.md`](validation/lab-setup-notes.md).
+
+### Ingestion
+
+CloudTrail files hold events in a `Records` array. I converted them to bulk format with `jq`, split them into 20 chunks of 5,000 events, and loaded them through the `_bulk` API. The index template in [`pipelines/elasticsearch/`](pipelines/elasticsearch/) maps the fields that matter as `keyword`, turns off date guessing, and stores `requestParameters` and `responseElements` as `flattened`, because their structure is different for every AWS API. The commands are in [`scripts/load_flaws.sh`](scripts/load_flaws.sh).
+
+### Detections
+
+The Sigma rules use real CloudTrail field names, so they're portable. My pipeline in [`pipelines/sigma/flaws_elk.yml`](pipelines/sigma/flaws_elk.yml) maps them to my Elastic index: identity fields to `.keyword`, and the session duration to the numeric field my ingest pipeline creates.
+
+```
+Sigma rule  +  lab pipeline  ->  sigma convert  ->  predict hits  ->  run in Kibana  ->  compare
+```
+
+### Live alert
+
+The session token rule runs in Kibana every minute over a 5-minute window. Because the dataset is from 2018, a live rule would never see it. So I took the real attacker `GetSessionToken` event, gave it the current time and a `labels.replay: true` tag, and indexed it again. The alert fired at 15:01:20 UTC, 95 seconds after the event went in. I deleted the test event afterwards. Rule settings: [`validation/kibana-rule.md`](validation/kibana-rule.md).
+
+## Repo layout
+
+```
+investigation/
+  investigation-report.md        The hunt: what happened, scope, root cause
+rules/sigma/                     Sigma rules (the source of truth)
+rules/elastic/                   Compiled Lucene queries, built by scripts/build.sh
+pipelines/sigma/                 Field mapping for my Elastic index
+pipelines/elasticsearch/         Index template and ingest pipeline
+scripts/build.sh                 Compiles the rules, or checks them for drift
+scripts/load_flaws.sh            Downloads and loads the dataset
+validation/
+  detection-results.md           Per-rule results and evidence
+  kibana-rule.md                 The live Kibana alert rule
+  lab-setup-notes.md             Disk, DNS and ingestion problems I fixed
+  evidence/                      Screenshots, one folder per stage
+.github/workflows/               CI that validates every rule on each push
+CHANGELOG.md                     Version history
+```
+
+## How to reproduce
+
+### Prerequisites
+
+- Elastic Stack 8.x with Kibana alerting enabled
+- At least 5 GB of free disk on the Elasticsearch host
+- `jq`, `curl`, and `sigma-cli` with the Elasticsearch backend
+
+### Steps
+
+1. **Create the index template and ingest pipeline** from [`pipelines/elasticsearch/`](pipelines/elasticsearch/).
+2. **Load the data** with [`scripts/load_flaws.sh`](scripts/load_flaws.sh). Check the count is exactly 100,000 before going further.
+3. **Build the queries:**
+   ```bash
+   pip install sigma-cli pySigma-backend-elasticsearch
+   scripts/build.sh          # write the compiled files
+   scripts/build.sh --check  # check for drift, as CI does
+   ```
+4. **Run each query in Discover in Lucene mode** with the time range set to 2017 to 2021. Compare against the hit counts above.
+5. **To test the live alert,** create the rule in [`validation/kibana-rule.md`](validation/kibana-rule.md) and replay an event as described there.
+
+## Next steps
+
+1. Load the other 19 files and re-run all three rules.
+2. Add a second layer for Rule 1's blind spot: 482 attacker launch attempts were inside the approved regions. Alert on very large instance types in any region.
+3. Deploy Rules 1 and 2 as live Kibana alerts.
+4. Repeat this with my own AWS account: CloudTrail, GuardDuty, Athena and EventBridge, with Stratus Red Team generating the attacks.
+
+## Credits
+
+The flaws.cloud dataset is by Scott Piper (Summit Route). Sigma and pySigma are by the Sigma project. Everything else in this repo is my own work on my own lab.

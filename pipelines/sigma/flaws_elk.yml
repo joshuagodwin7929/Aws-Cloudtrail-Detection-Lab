@@ -1,0 +1,14 @@
+name: Lab Elastic field mapping for flaws.cloud CloudTrail
+priority: 100
+transformations:
+  - id: map_identity_fields_to_keyword
+    type: field_name_mapping
+    mapping:
+      # These are dynamically mapped as text with a .keyword sub-field.
+      # Exact-match filters on the text field match nothing useful.
+      userIdentity.arn: userIdentity.arn.keyword
+      userIdentity.accessKeyId: userIdentity.accessKeyId.keyword
+      userIdentity.type: userIdentity.type.keyword
+      # requestParameters is a flattened field, so its values compare as text.
+      # The cloudtrail-enrich ingest pipeline copies this one to a real number.
+      requestParameters.durationSeconds: sessionDurationSeconds

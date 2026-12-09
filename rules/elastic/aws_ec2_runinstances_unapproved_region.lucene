@@ -1,0 +1,1 @@
+(eventSource:ec2.amazonaws.com AND eventName:RunInstances) AND (NOT (awsRegion:(us\-east\-1 OR us\-west\-2)))

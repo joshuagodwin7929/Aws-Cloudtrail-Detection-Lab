@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.DS_Store
+
+# Lab credentials and working files, never commit
+.netrc
+*.env
+replay_*.json
+*.ndjson
+part_*
+flaws_cloudtrail_logs/
+*.tar
