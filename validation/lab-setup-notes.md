@@ -40,7 +40,7 @@ After the reboot `docker compose ps` was empty, because the containers have no r
 
 ![cluster yellow](evidence/01-lab-prep/06-elastic-cluster-yellow-single-node.png)
 
-Still to do: add `restart: unless-stopped` to each service.
+Fixed on 11 Dec 2026: added `restart: unless-stopped` to each service. After a reboot all three containers came back on their own.
 
 ## 3. The download failed on DNS
 
@@ -49,7 +49,7 @@ Still to do: add `restart: unless-stopped` to each service.
 ![DNS failure](evidence/01-lab-prep/07-dataset-download-dns-failure.png)
 ![downloaded](evidence/01-lab-prep/08-dataset-downloaded-20-files.png)
 
-My SIEM depends on my DC for DNS, so a DC outage cuts off its updates and lookups. Later I added `8.8.8.8` as a second DNS server with `resolvectl`, but that change doesn't survive a reboot. Still to do: add a backup DNS server in netplan.
+My SIEM depended on my DC for DNS, so a DC outage cut off its updates and lookups. Fixed on 11 Dec 2026: I added 8.8.8.8 as a second nameserver in netplan, after the DC so internal names still resolve, and disabled cloud-init network config so the change survives reboots.
 
 ## 4. Ingestion
 
