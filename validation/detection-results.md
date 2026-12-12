@@ -142,9 +142,9 @@ The rule uses the CloudTrail field `requestParameters.durationSeconds|gt: 43200`
 
 So the session has no logged activity. CloudTrail doesn't log S3 data reads by default, so that doesn't prove it was never used.
 
-## Live alert (Rule 3)
+## First live alert (Rule 3, 8 Dec 2026)
 
-The rule runs in Kibana alongside my four AD lab rules. Settings: [`kibana-rule.md`](kibana-rule.md).
+I deployed Rule 3 first, on its own. Settings now: [`kibana-rule.md`](kibana-rule.md).
 
 ![rules page before](evidence/09-live-alert/01-rules-page-4-ad-rules.png)
 ![create rule query](evidence/09-live-alert/02-create-rule-query.png)
@@ -177,3 +177,70 @@ My first check of the Kibana log found nothing, because I only searched the last
 Afterwards I deleted the replayed event by its `labels.replay` tag. The index went back to exactly 100,000 events.
 
 ![cleanup](evidence/09-live-alert/10-replay-event-cleaned-up.png)
+
+## Live alerts: all three rules
+
+On 11 December 2026 I deployed Rules 1 and 2 as live alerts and rebuilt Rule 3, then tested all three with replayed events. Settings: [`kibana-rule.md`](kibana-rule.md).
+
+### The query language mistake
+
+My first try at the credential report alert matched 25,028 documents over 4000 days instead of 1,855. I had typed the query in KQL, but the query bar was still set to Lucene from my Discover work. In Lucene, lowercase `and` and `not` are plain search words, so the query matched far too much.
+
+![25,028 in the rule](evidence/10-all-rules-live/01-kql-query-matched-25028.png)
+![25,028 in Discover](evidence/10-all-rules-live/02-discover-25028-hits-lucene-mode.png)
+
+I switched every rule to Lucene and pasted in the compiled queries from `rules/elastic/`, so the alerts run exactly what CI checks. Test query over 4000 days then matched the Discover counts for all three.
+
+![compiled queries](evidence/10-all-rules-live/03-compiled-lucene-queries.png)
+![rule 1: 2,884](evidence/10-all-rules-live/04-rule-1-lucene-test-2884.png)
+![rule 2: 1,855](evidence/10-all-rules-live/05-rule-2-lucene-test-1855.png)
+![rule 3: 4](evidence/10-all-rules-live/06-rule-3-lucene-test-4.png)
+![seven rules enabled](evidence/10-all-rules-live/07-seven-rules-enabled.png)
+
+I also rebuilt the Rule 3 alert in Lucene. The original was written in KQL, and I can't tell now which language its query bar was in. It fired on the 8 December replay, but I never gave it an event that should stay quiet, so a query that matched too much would have looked the same. That's why this round has negative tests.
+
+### Replay tests
+
+I wrote [`../scripts/replay.sh`](../scripts/replay.sh) so each test is one command. Before starting, a search of the Kibana log showed no alerts.
+
+![script check](evidence/10-all-rules-live/08-replay-script-syntax-ok.png)
+![baseline](evidence/10-all-rules-live/09-baseline-no-alerts.png)
+
+**Negative tests first.** Each one is a real event that looks like an attack but sits just outside the rule. All three were indexed at 17:41:25 UTC.
+
+| Test | Replayed event | Why it should stay quiet |
+|---|---|---|
+| r1-negative | `RunInstances` in us-west-2 by root | Approved region |
+| r2-negative | `GenerateCredentialReport` by the CloudSploit role | Tuned out scanner |
+| r3-negative | `GetSessionToken` for 43200 seconds by root | Exactly 12 hours. The rule is greater than 43200 |
+
+After more than 2 minutes, the log had no alerts. All three passed.
+
+![negatives indexed](evidence/10-all-rules-live/10-negative-tests-indexed.png)
+![no alerts](evidence/10-all-rules-live/11-negative-tests-no-alerts.png)
+
+**Positive tests next.** Real attacker events, indexed at 17:48:54 to 17:48:55 UTC.
+
+| Test | Replayed event | Alert |
+|---|---|---|
+| r1-positive | `RunInstances` in ca-central-1 by `user/backup` | 17:49:38 |
+| r2-positive | `GenerateCredentialReport` by `user/Level6` | 17:49:38 |
+| r3-positive | `GetSessionToken` for 129600 seconds by `user/backup` | 17:49:38 |
+
+All three alerts fired about 43 seconds after the events went in.
+
+![positives indexed](evidence/10-all-rules-live/12-positive-tests-indexed.png)
+![three alerts](evidence/10-all-rules-live/13-three-alerts-fired.png)
+
+| Rule | Negative | Positive |
+|---|---|---|
+| EC2 launch in unapproved region | ✅ No alert | ✅ Alert |
+| IAM credential report | ✅ No alert | ✅ Alert |
+| STS session with extended duration | ✅ No alert | ✅ Alert |
+
+The r2-positive event also showed the access key behind `user/Level6`: `AKIA3Z2XBVUDFQ9TU4MD`. I've added it to the investigation report.
+
+Cleanup deleted all 6 replayed events, and the index went back to exactly 100,000.
+
+![cleanup](evidence/10-all-rules-live/14-cleanup-deleted-6.png)
+![count](evidence/10-all-rules-live/15-count-back-to-100000.png)

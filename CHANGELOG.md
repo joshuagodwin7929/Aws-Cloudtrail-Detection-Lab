@@ -1,5 +1,21 @@
 # Changelog
 
+## [v0.2.0] - 2026-12-11
+### Added
+- Rules 1 and 2 deployed as live Kibana alerts. All three alerts now run the
+  compiled Lucene queries from `rules/elastic/`.
+- `scripts/replay.sh` to replay a real event with the current time, and to
+  delete all replayed events.
+- Negative and positive replay tests for all three alerts: 6 of 6 passed.
+- `user/Level6` access key `AKIA3Z2XBVUDFQ9TU4MD` in the investigation report.
+- Evidence screenshots in `validation/evidence/10-all-rules-live/`.
+
+### Fixed
+- Alert query language. A KQL query typed into a Lucene query bar matched
+  25,028 events instead of 1,855.
+- Rule 3 alert rebuilt in Lucene and tested both ways. The first version was
+  only tested with an event that should alert.
+
 ## [v0.1.0] - 2026-12-09
 ### Added
 - Investigation of flaws.cloud CloudTrail file 00 (100,000 events): an

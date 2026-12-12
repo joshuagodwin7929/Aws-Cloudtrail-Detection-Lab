@@ -4,7 +4,7 @@
 
 By OKUNNUWA JOSHUA GODWIN | [LinkedIn](https://www.linkedin.com/in/okunnuwa-joshua-godwin)
 
-I loaded real AWS CloudTrail logs from an attacked account into my Elastic SIEM, hunted through them to reconstruct what happened, then turned what I found into three Sigma detections. I tested each rule against the data with a predicted hit count, and deployed one as a live Kibana alert that fired on a replayed attacker event.
+I loaded real AWS CloudTrail logs from an attacked account into my Elastic SIEM, hunted through them to reconstruct what happened, then turned what I found into three Sigma detections. I tested each rule against the data with a predicted hit count, then deployed all three as live Kibana alerts and tested each with a replayed attacker event and a replayed event that should stay quiet.
 
 The logs are the public [flaws.cloud CloudTrail dataset](https://summitroute.com/downloads/flaws_cloudtrail_logs.tar) from Summit Route: 1.9 million events from a deliberately vulnerable AWS account that people attacked for over three years. flaws.cloud is a hacking challenge, so its credentials were meant to be found. The pattern it leaves is the same as a real key leaked on public GitHub: many unrelated people abusing one key.
 
@@ -19,13 +19,13 @@ If you only read one file, read the investigation: [`investigation/investigation
 | Scope of the leaked key | 18,884 API calls from 423 distinct IPs and 748 distinct client tools |
 | Cryptomining attempt | 3,366 `RunInstances` calls, almost all in April 2018. 0 attacker instances launched |
 | Detections | 3 Sigma rules, each tested against a predicted hit count |
-| Live alert | Replayed attacker event raised an alert about 95 seconds after ingestion |
+| Live alerts | All 3 rules live. 6 of 6 replay tests passed: 3 alerts on attacker events, 0 on lookalike normal events |
 
 | Rule | ATT&CK | Hits on the data | Validation |
 |---|---|---|---|
-| [`aws_ec2_runinstances_unapproved_region.yml`](rules/sigma/aws_ec2_runinstances_unapproved_region.yml) | [T1535](https://attack.mitre.org/techniques/T1535/), [T1496](https://attack.mitre.org/techniques/T1496/) | 2,884 | ✅ Matched prediction, owner launches excluded |
-| [`aws_iam_credential_report_generated.yml`](rules/sigma/aws_iam_credential_report_generated.yml) | [T1087.004](https://attack.mitre.org/techniques/T1087/004/) | 1,855 | ✅ Found two compromised users, scanner tuned out |
-| [`aws_sts_long_session_token.yml`](rules/sigma/aws_sts_long_session_token.yml) | [T1550.001](https://attack.mitre.org/techniques/T1550/001/) | 4 | ✅ 4 of 4 malicious. ✅ Live alert fired on replay |
+| [`aws_ec2_runinstances_unapproved_region.yml`](rules/sigma/aws_ec2_runinstances_unapproved_region.yml) | [T1535](https://attack.mitre.org/techniques/T1535/), [T1496](https://attack.mitre.org/techniques/T1496/) | 2,884 | ✅ Matched prediction, owner launches excluded. ✅ Live replay tests passed |
+| [`aws_iam_credential_report_generated.yml`](rules/sigma/aws_iam_credential_report_generated.yml) | [T1087.004](https://attack.mitre.org/techniques/T1087/004/) | 1,855 | ✅ Found two compromised users, scanner tuned out. ✅ Live replay tests passed |
+| [`aws_sts_long_session_token.yml`](rules/sigma/aws_sts_long_session_token.yml) | [T1550.001](https://attack.mitre.org/techniques/T1550/001/) | 4 | ✅ 4 of 4 malicious. ✅ Live replay tests passed |
 
 Per-rule detail and evidence: [`validation/detection-results.md`](validation/detection-results.md).
 
@@ -40,6 +40,8 @@ Every one of these passed `sigma check`. Only comparing real results against a n
 5. **"Greater than 12 hours" caught the safest session and missed the attacker.** The session duration sits inside a `flattened` field, so its values compare as text. As text, `"900"` is greater than `"43200"` and `"129600"` is smaller. I added an ingest pipeline that copies the value into a real number field.
 6. **MITRE renamed a tactic.** `sigma check` flagged `attack.defense-evasion` as invalid. TA0005 is now Stealth, so the tag is `attack.stealth`.
 7. **I nearly concluded the alert never fired.** My first log search covered the last 10 minutes, and the alert had fired 30 minutes earlier. Widening the window found it.
+8. **My alert query ran in the wrong language.** In the Kibana rule, "KQL or Lucene" is the rule type, and the query bar keeps whichever language you used last. Mine was on Lucene, so my KQL `and` and `not` were treated as search words. The credential report alert matched 25,028 events instead of 1,855, with no warning. Now every alert runs the compiled `.lucene` query in Lucene mode.
+9. **My first live alert only proved half of what it needed to.** It fired on an attacker event, but I never showed it stays quiet on a normal one. I rebuilt it and tested every rule both ways.
 
 The main thing I took from this: a rule that passes validation can still be completely broken. Predict the number, run it, compare.
 
@@ -69,9 +71,11 @@ The Sigma rules use real CloudTrail field names, so they're portable. My pipelin
 Sigma rule  +  lab pipeline  ->  sigma convert  ->  predict hits  ->  run in Kibana  ->  compare
 ```
 
-### Live alert
+### Live alerts
 
-The session token rule runs in Kibana every minute over a 5-minute window. Because the dataset is from 2018, a live rule would never see it. So I took the real attacker `GetSessionToken` event, gave it the current time and a `labels.replay: true` tag, and indexed it again. The alert fired at 15:01:20 UTC, 95 seconds after the event went in. I deleted the test event afterwards. Rule settings: [`validation/kibana-rule.md`](validation/kibana-rule.md).
+All three rules run in Kibana every minute over a 5-minute window. Because the dataset is from 2018, a live rule would never see it. So [`scripts/replay.sh`](scripts/replay.sh) copies a real event, gives it the current time and a `labels.replay` tag, and indexes it again.
+
+I tested each rule twice. First a negative test: a real event that looks like the attack but sits just outside the rule, like a launch in an approved region or a session of exactly 12 hours. None of the three alerted. Then a positive test with the real attacker event. All three alerted about 43 seconds later. Afterwards I deleted all six test events. Rule settings: [`validation/kibana-rule.md`](validation/kibana-rule.md).
 
 ## Repo layout
 
@@ -84,9 +88,10 @@ pipelines/sigma/                 Field mapping for my Elastic index
 pipelines/elasticsearch/         Index template and ingest pipeline
 scripts/build.sh                 Compiles the rules, or checks them for drift
 scripts/load_flaws.sh            Downloads and loads the dataset
+scripts/replay.sh                Replays an event with the current time to test an alert
 validation/
   detection-results.md           Per-rule results and evidence
-  kibana-rule.md                 The live Kibana alert rule
+  kibana-rule.md                 The live Kibana alert rules
   lab-setup-notes.md             Disk, DNS and ingestion problems I fixed
   evidence/                      Screenshots, one folder per stage
 .github/workflows/               CI that validates every rule on each push
@@ -112,14 +117,13 @@ CHANGELOG.md                     Version history
    scripts/build.sh --check  # check for drift, as CI does
    ```
 4. **Run each query in Discover in Lucene mode** with the time range set to 2017 to 2021. Compare against the hit counts above.
-5. **To test the live alert,** create the rule in [`validation/kibana-rule.md`](validation/kibana-rule.md) and replay an event as described there.
+5. **To test the live alerts,** create the rules in [`validation/kibana-rule.md`](validation/kibana-rule.md), set the query language to Lucene, and replay events with `scripts/replay.sh` as described there.
 
 ## Next steps
 
 1. Load the other 19 files and re-run all three rules.
 2. Add a second layer for Rule 1's blind spot: 482 attacker launch attempts were inside the approved regions. Alert on very large instance types in any region.
-3. Deploy Rules 1 and 2 as live Kibana alerts.
-4. Repeat this with my own AWS account: CloudTrail, GuardDuty, Athena and EventBridge, with Stratus Red Team generating the attacks.
+3. Repeat this with my own AWS account: CloudTrail, GuardDuty, Athena and EventBridge, with Stratus Red Team generating the attacks.
 
 ## Credits
 

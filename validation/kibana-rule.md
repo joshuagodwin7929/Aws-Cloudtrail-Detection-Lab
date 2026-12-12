@@ -1,14 +1,13 @@
-# Kibana Alert Rule
+# Kibana Alert Rules
 
-Rule 3 is deployed as a live Kibana alert on my Elastic Stack 8.12. Rules 1 and 2 are tested queries but not yet deployed as alerts.
+All three rules are deployed as live Kibana alerts on my Elastic Stack 8.12, next to my four AD lab rules. Each one was tested with a replayed event that should alert and one that should not.
 
-## AWS STS Session Token Requested With Extended Duration
+## Shared settings
 
 | Setting | Value |
 |---|---|
 | Rule type | Elasticsearch query |
-| Tags | `aws`, `cloudtrail`, `T1550.001` |
-| Query type | KQL or Lucene |
+| Query type | KQL or Lucene, with the query bar language set to **Lucene** |
 | Data view | `flaws-cloudtrail` (time field `eventTime`) |
 | Condition | `count()` over all documents IS ABOVE 0 |
 | Time window | Last 5 minutes |
@@ -16,55 +15,55 @@ Rule 3 is deployed as a live Kibana alert on my Elastic Stack 8.12. Rules 1 and 
 | Exclude matches from previous runs | On |
 | Action | Server Log, for each alert, on status changes |
 
-Query (KQL, same logic as [`../rules/elastic/aws_sts_long_session_token.lucene`](../rules/elastic/aws_sts_long_session_token.lucene)):
-
-```
-eventSource:"sts.amazonaws.com" and eventName:"GetSessionToken" and sessionDurationSeconds > 43200
-```
-
-Server Log message:
-
-```
-ALERT: Long-lived STS session (>12h) requested. Rule: {{rule.name}}
-```
-
 "Exclude matches from previous runs" stops the same event raising a new alert every minute while it's inside the window.
+
+## The rules
+
+Each query is pasted as is from [`../rules/elastic/`](../rules/elastic/), the files `scripts/build.sh` compiles from the Sigma rules.
+
+| Kibana rule name | Query file | Server Log message |
+|---|---|---|
+| AWS EC2 Instance Launch in Unapproved Region | [`aws_ec2_runinstances_unapproved_region.lucene`](../rules/elastic/aws_ec2_runinstances_unapproved_region.lucene) | `ALERT: EC2 launch in unapproved region. Rule: {{rule.name}}` |
+| AWS IAM Credential Report Generated or Retrieved | [`aws_iam_credential_report_generated.lucene`](../rules/elastic/aws_iam_credential_report_generated.lucene) | `ALERT: IAM credential report generated or retrieved. Rule: {{rule.name}}` |
+| AWS STS Session Token Requested With Extended Duration | [`aws_sts_long_session_token.lucene`](../rules/elastic/aws_sts_long_session_token.lucene) | `ALERT: Long-lived STS session (>12h) requested. Rule: {{rule.name}}` |
+
+Before saving each rule, I set the window to 4000 days and pressed Test query. The counts matched my Discover results: 2,884, 1,855 and 4. Then I set the window back to 5 minutes.
+
+## Watch the query language
+
+"KQL or Lucene" is the name of the rule type. It doesn't mean the query bar accepts both. The language is a separate setting under the filter icon next to the query bar, and Kibana remembers the last one you used.
+
+I typed the credential report rule in KQL while the bar was still in Lucene mode from my Discover work. In Lucene, lowercase `and`, `or` and `not` aren't operators, just words to search for. Test query returned 25,028 documents instead of 1,855. Nothing warned me. I only caught it because I knew the number to expect.
+
+The fix was to use the compiled `.lucene` file for every rule and set the language to Lucene on purpose.
 
 ## Requirements
 
-- The `sessionDurationSeconds` field must exist as a number. The `cloudtrail-enrich` ingest pipeline creates it. Without it the rule never matches.
+- The `sessionDurationSeconds` field must exist as a number. The `cloudtrail-enrich` ingest pipeline creates it. Without it the session token rule never matches.
 - Kibana alerting needs `XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY` set. I set it in my `docker-compose.yml` when I built the AD lab rules.
 
-## Replay test
+## Replay testing
 
-The dataset is from 2018, so the rule only fires on a replayed event:
+The dataset is from 2018, so a rule that looks at the last 5 minutes never sees it. [`../scripts/replay.sh`](../scripts/replay.sh) copies a real event, gives it the current time, and tags it with `labels.replay: true` and the test name:
 
 ```bash
-# 1. Pull the real attacker event
-curl -k -s --netrc -H 'Content-Type: application/json' \
-  "https://localhost:9200/flaws-cloudtrail/_search" -d '{
-  "size": 1,
-  "query": { "term": { "eventID.keyword": "8df0091f-47aa-4c97-822a-7aa1a0020559" } }
-}' | jq '.hits.hits[0]._source' > replay_event.json
+# Index a copy of the event the query finds
+scripts/replay.sh <test-name> '<Elasticsearch query>'
 
-# 2. Give it the current time and a replay tag
-jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '.eventTime = $now | .eventID = "replay-" + .eventID | .labels = {replay: true}' \
-  replay_event.json > replay_now.json
+# Example: the real attacker GetSessionToken event
+scripts/replay.sh r3-positive '{"term":{"eventID.keyword":"8df0091f-47aa-4c97-822a-7aa1a0020559"}}'
 
-# 3. Index it through the enrich pipeline
-curl -k -s --netrc -X POST -H 'Content-Type: application/json' \
-  "https://localhost:9200/flaws-cloudtrail/_doc?pipeline=cloudtrail-enrich&refresh=true" \
-  --data-binary @replay_now.json
+# After 1 to 2 minutes, check for alerts
+cd ~/elk-stack && docker compose logs kibana --since 5m | grep "ALERT:"
 
-# 4. After 1 to 2 minutes, check the alert
-docker compose logs kibana --since 2h | grep -i "extended duration"
-
-# 5. Clean up
-curl -k -s --netrc -X POST -H 'Content-Type: application/json' \
-  "https://localhost:9200/flaws-cloudtrail/_delete_by_query?refresh=true" -d '{
-  "query": { "term": { "labels.replay": true } }
-}'
+# Delete every replayed event
+scripts/replay.sh cleanup
 ```
+
+The script never picks an event that is already a replay, and runs new events through the `cloudtrail-enrich` pipeline like the original load.
+
+Run negative tests first and wait for silence, then the positive tests. If you run them together, a positive alert can hide a negative test that should have stayed quiet.
+
+Results: [`detection-results.md`](detection-results.md#live-alerts-all-three-rules).
 
 I keep the Elasticsearch credentials in `~/.netrc` (mode 600) on the lab VM, which is why the commands use `--netrc`. In production I'd use an API key with limited rights instead.

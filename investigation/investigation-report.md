@@ -117,7 +117,7 @@ What they did with it ([07](../validation/evidence/05-pivot-leaked-key/07-leaked
 
 Writing and testing the rules turned up things I hadn't been looking for. Details in [`../validation/detection-results.md`](../validation/detection-results.md).
 
-- **A second compromised user.** The credential report rule fired for `user/Level6` as well as `user/backup`.
+- **A second compromised user.** The credential report rule fired for `user/Level6` as well as `user/backup`. The credential report event I replayed to test the live alert was made with Level6's access key `AKIA3Z2XBVUDFQ9TU4MD`.
 - **A second attacker IP.** The long-session rule found three more 36-hour sessions on 9 April 2018, a week before the cryptomining, all requested with the `backup` key from 206.253.241.255. That IP never came up while I was following 155.63.17.217.
 - **A session key with no logged activity.** `ASIAUAFHU71RXMFVTIUL`, one of those three, has no activity in file 00. I searched all 20 raw files with `grep`: it appears once, in the response that created it.
 
@@ -129,7 +129,7 @@ Writing and testing the rules turned up things I hadn't been looking for. Detail
 
 ## 6. Response, if this were my account
 
-1. Deactivate and delete `AKIA01U43UX3RBRDXF4Q` and any keys for `Level6`.
+1. Deactivate and delete `AKIA01U43UX3RBRDXF4Q` (`backup`) and `AKIA3Z2XBVUDFQ9TU4MD` (`Level6`), and check `Level6` for any other keys.
 2. Revoke all active sessions for both users, for example with a deny policy on tokens issued before a set time. Deleting the key alone leaves the 36-hour sessions working.
 3. Treat every `ASIA` key in the `GetSessionToken` responses as compromised.
 4. Turn on S3 data event logging, then check what can still be checked.
