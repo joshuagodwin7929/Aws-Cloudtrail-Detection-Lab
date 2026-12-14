@@ -9,6 +9,7 @@ Each rule was tested the same way: predict the hit count from the hunt, run the 
 | EC2 launch in unapproved region | about 2,884 | 2,884 | Attacker launch attempts outside us-east-1 and us-west-2 |
 | IAM credential report | about 1,855 after tuning | 1,855 | `user/backup` and `user/Level6` |
 | STS session with extended duration | 4 | 4 | All four from the leaked `backup` key |
+| EC2 very large instance type | 3,025 | 3,025 | Attacker launches of 8xlarge and up, 392 of them inside the approved regions |
 
 ## Rule 1: EC2 launch in an unapproved region
 
@@ -30,7 +31,7 @@ The two owner launches from February 2017 are gone from the histogram, because b
 
 **I kept failed attempts on purpose.** Every attacker `RunInstances` call in this data failed. A rule that dropped events with an `errorCode` would have stayed silent through the whole campaign.
 
-**Blind spot.** 3,366 minus 2,884 is 482 attacker attempts inside the approved regions. This rule can't see them. A second rule on very large instance types in any region would cover them.
+**Blind spot.** 3,366 minus 2,884 leaves 482 launches inside the approved regions. 2 of them are the owner's, so 480 are attacker attempts this rule can't see. My first write-up said 482 attacker attempts. I only caught the mistake while building Rule 4. Rule 4 covers most of this blind spot.
 
 ## Rule 2: IAM credential report generated or retrieved
 
@@ -142,6 +143,65 @@ The rule uses the CloudTrail field `requestParameters.durationSeconds|gt: 43200`
 
 So the session has no logged activity. CloudTrail doesn't log S3 data reads by default, so that doesn't prove it was never used.
 
+## Rule 4: EC2 very large instance type
+
+[`aws_ec2_runinstances_large_instance_type.yml`](../rules/sigma/aws_ec2_runinstances_large_instance_type.yml) | T1496 | Medium
+
+Rule 1 can't see the 480 attacker launch attempts inside us-east-1 and us-west-2. Before choosing a rule, I hunted which instance types were requested, and by whom.
+
+**What was requested.** 3,366 launches, and the top four were some of the largest machines AWS sold: `c5.18xlarge` (827), `m5.24xlarge` (648), `x1.32xlarge` (632) and `x1e.32xlarge` (632), with 72 to 128 vCPUs each. Below them, almost every type from `.large` to `16xlarge` appears 16 to 20 times. That even spread looks like a script trying each type in turn.
+
+![instance types](evidence/11-rule-4-large-instance/01-instance-types-all-launches.png)
+
+**Who requested it.** `user/backup` made 3,364 of the launches. The owner (`root`) made 2, both `t2.micro`. Small types weren't a sign of the owner: the leaked key also launched `t1.micro` and `t2.micro`.
+
+![by identity](evidence/11-rule-4-large-instance/02-launches-by-identity.png)
+![root only t2.micro](evidence/11-rule-4-large-instance/03-root-only-two-t2-micro.png)
+
+**Inside the approved regions.** 482 launches: the owner's 2 and 480 from the attacker. The four giants alone were 346 of the 480.
+
+![approved regions](evidence/11-rule-4-large-instance/04-approved-regions-instance-types.png)
+
+The counts on that list added up to 478, not 482. 4 launches had no `instanceType` at all. All 4 were made with the `backup` key in us-west-2, and all 4 failed. Three of them tried to start a machine from a disk snapshot. More on that in the [investigation report](../investigation/investigation-report.md). With no type requested, a size rule can't see them, and doesn't need to.
+
+![four without type](evidence/11-rule-4-large-instance/05-four-launches-without-instance-type.png)
+
+**Choosing the line.** For the 480 attacker attempts inside the approved regions:
+
+| Alert on | Smallest machine | Caught | Missed |
+|---|---|---|---|
+| `8xlarge` and up | 32 vCPUs | 392 | 88 |
+| `4xlarge` and up | 16 vCPUs | 411 | 69 |
+| `2xlarge` and up | 8 vCPUs | 435 | 45 |
+
+I chose `8xlarge` and up. Developers launch `2xlarge` and `4xlarge` machines every day, so a lower line would alert on normal work. A 32-vCPU machine is rare enough to deserve a look every time. The 88 it misses are mostly the small machines from the script's sweep, and Rule 1 still catches that same sweep in every other region.
+
+**The field.** `instanceType` is inside the `flattened` `requestParameters` field, which compares values as text and broke Rule 3 at first. So before writing the rule I checked that a wildcard works on it. I predicted 3,025 hits across all regions and got 3,025.
+
+![wildcard test](evidence/11-rule-4-large-instance/06-wildcard-test-3025.png)
+
+**The rule.** `requestParameters.instanceType|endswith` with a list from `.8xlarge` to `.32xlarge`. The dot matters: `.8xlarge` doesn't match `c5.18xlarge`, so `.18xlarge` has its own entry. My terminal drew the pasted rule badly, so I checked the file's line count and checksum as well as running `sigma check`.
+
+![sigma check](evidence/11-rule-4-large-instance/07-sigma-check-passed.png)
+![checksum](evidence/11-rule-4-large-instance/08-rule-file-checksum.png)
+![build](evidence/11-rule-4-large-instance/09-build-compiled-rule-4.png)
+
+The compiled query matched 3,025, and the build changed none of the other three rules.
+
+![compiled 3,025](evidence/11-rule-4-large-instance/10-compiled-query-3025-two-new-files.png)
+
+**The blind spot.** Limited to us-east-1 and us-west-2, the compiled query matched 392, all from `user/backup`. Nothing from the owner.
+
+![392](evidence/11-rule-4-large-instance/11-approved-regions-392-backup-only.png)
+
+| | Attacker launch attempts |
+|---|---|
+| Rule 1 (outside the approved regions) | 2,884 |
+| Rule 4 adds (8xlarge and up inside them) | 392 |
+| **Caught by at least one rule** | **3,276 of 3,364 (97%)** |
+| Missed | 88 small machines inside the approved regions |
+| Owner launches alerted on | 0 |
+
 ## First live alert (Rule 3, 8 Dec 2026)
 
 I deployed Rule 3 first, on its own. Settings now: [`kibana-rule.md`](kibana-rule.md).
@@ -244,3 +304,33 @@ Cleanup deleted all 6 replayed events, and the index went back to exactly 100,00
 
 ![cleanup](evidence/10-all-rules-live/14-cleanup-deleted-6.png)
 ![count](evidence/10-all-rules-live/15-count-back-to-100000.png)
+
+## Live alert: Rule 4
+
+Deployed on 14 December 2026 in Lucene mode, with the same settings as the other three. Test query over 4000 days: 3,025.
+
+![test query](evidence/11-rule-4-large-instance/12-kibana-test-query-3025.png)
+![Lucene](evidence/11-rule-4-large-instance/13-query-language-lucene.png)
+![eight rules](evidence/11-rule-4-large-instance/14-eight-rules-enabled.png)
+
+Both test events were inside an approved region, so Rule 1 should stay silent for both and only Rule 4 decides.
+
+| Test | Replayed event | Indexed | Result |
+|---|---|---|---|
+| r4-negative | `RunInstances` for `c5.4xlarge` in us-east-1 by `user/backup` | 04:21:56 | ✅ No alert. Just under the line |
+| r4-positive | `RunInstances` for `c5.18xlarge` in us-east-1 by `user/backup` | 04:35:01 | ✅ Rule 4 alerted at 04:35:44, 43 seconds later |
+
+Rule 1 stayed silent for both, so the positive was caught by Rule 4 alone.
+
+![negative indexed](evidence/11-rule-4-large-instance/15-negative-test-indexed.png)
+![negative silent](evidence/11-rule-4-large-instance/16-negative-test-no-alerts.png)
+![positive indexed](evidence/11-rule-4-large-instance/17-positive-test-indexed.png)
+![alerts](evidence/11-rule-4-large-instance/18-setup-alert-and-positive-alert.png)
+![rule 1 silent and cleanup](evidence/11-rule-4-large-instance/19-rule-1-silent-and-cleanup.png)
+
+**Two timing mistakes.** I checked the negative test with a 5-minute log search when the event was already 6 minutes old. An alert would have been outside the search, so the silence proved nothing. A 20-minute search covering the whole period was clean. And I checked the positive test in the same minute I indexed it, before the rule had run. Searching again later found the alert.
+
+**An alert at 04:08:31 that no test caused.** It came 13 minutes before the negative test. I had saved the rule once with the 4000-day test window still set, so its first run found the 2018 launches and alerted. After I set the window to 5 minutes it stayed quiet apart from the positive test. Now I set the real window before the first save.
+
+Cleanup deleted the 2 test events, and the index went back to 100,000.
+

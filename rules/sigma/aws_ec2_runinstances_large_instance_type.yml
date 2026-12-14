@@ -1,0 +1,39 @@
+title: AWS EC2 Very Large Instance Type Launched
+id: 8476b055-84c3-4470-9674-569057c96b2f
+status: test
+description: |
+    Detects attempts to launch very large EC2 instances (8xlarge and up, 32 or
+    more vCPUs) in any region. Cryptominers ask for the biggest machines they
+    can get. This covers the blind spot in the unapproved region rule, which
+    can't see launches inside the approved regions. Failed attempts are kept on
+    purpose, as in that rule.
+references:
+    - https://attack.mitre.org/techniques/T1496/
+author: Okunnuwa Joshua Godwin
+date: 2026-12-14
+tags:
+    - attack.impact
+    - attack.t1496
+logsource:
+    product: aws
+    service: cloudtrail
+detection:
+    selection:
+        eventSource: ec2.amazonaws.com
+        eventName: RunInstances
+        requestParameters.instanceType|endswith:
+            - '.8xlarge'
+            - '.9xlarge'
+            - '.10xlarge'
+            - '.12xlarge'
+            - '.16xlarge'
+            - '.18xlarge'
+            - '.24xlarge'
+            - '.32xlarge'
+    condition: selection
+falsepositives:
+    - Planned high performance, machine learning or data processing workloads.
+      Tune by identity or by tag once you know who runs them.
+    - AWS has added larger sizes since 2018 (for example 48xlarge and metal).
+      Extend the list to match the instance families your account can use.
+level: medium

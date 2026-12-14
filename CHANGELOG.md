@@ -1,5 +1,20 @@
 # Changelog
 
+## [v0.3.0] - 2026-12-14
+### Added
+- Rule 4, EC2 very large instance type (8xlarge and up, T1496), tested
+  against a predicted 3,025 hits. It covers 392 of the 480 attacker launch
+  attempts inside the approved regions that Rule 1 can't see.
+- Rule 4 live Kibana alert with negative and positive replay tests, both
+  passed. Rule 1 stayed silent for both.
+- Investigation finding: failed attempts in October 2017 and February 2018
+  to launch a machine from a disk snapshot.
+- Evidence screenshots in `validation/evidence/11-rule-4-large-instance/`.
+
+### Fixed
+- Rule 1 blind spot count: 480 attacker attempts, not 482. The 482 included
+  the owner's 2 launches.
+
 ## [v0.2.0] - 2026-12-11
 ### Added
 - Rules 1 and 2 deployed as live Kibana alerts. All three alerts now run the

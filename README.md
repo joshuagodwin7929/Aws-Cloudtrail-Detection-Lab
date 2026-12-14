@@ -4,7 +4,7 @@
 
 By OKUNNUWA JOSHUA GODWIN | [LinkedIn](https://www.linkedin.com/in/okunnuwa-joshua-godwin)
 
-I loaded real AWS CloudTrail logs from an attacked account into my Elastic SIEM, hunted through them to reconstruct what happened, then turned what I found into three Sigma detections. I tested each rule against the data with a predicted hit count, then deployed all three as live Kibana alerts and tested each with a replayed attacker event and a replayed event that should stay quiet.
+I loaded real AWS CloudTrail logs from an attacked account into my Elastic SIEM, hunted through them to reconstruct what happened, then turned what I found into four Sigma detections. I tested each rule against the data with a predicted hit count, then deployed all four as live Kibana alerts and tested each with a replayed attacker event and a replayed event that should stay quiet.
 
 The logs are the public [flaws.cloud CloudTrail dataset](https://summitroute.com/downloads/flaws_cloudtrail_logs.tar) from Summit Route: 1.9 million events from a deliberately vulnerable AWS account that people attacked for over three years. flaws.cloud is a hacking challenge, so its credentials were meant to be found. The pattern it leaves is the same as a real key leaked on public GitHub: many unrelated people abusing one key.
 
@@ -18,14 +18,16 @@ If you only read one file, read the investigation: [`investigation/investigation
 | Root cause | A long-term IAM access key exposed for at least 7 months and never rotated |
 | Scope of the leaked key | 18,884 API calls from 423 distinct IPs and 748 distinct client tools |
 | Cryptomining attempt | 3,366 `RunInstances` calls, almost all in April 2018. 0 attacker instances launched |
-| Detections | 3 Sigma rules, each tested against a predicted hit count |
-| Live alerts | All 3 rules live. 6 of 6 replay tests passed: 3 alerts on attacker events, 0 on lookalike normal events |
+| Detections | 4 Sigma rules, each tested against a predicted hit count |
+| Live alerts | All 4 rules live. 8 of 8 replay tests passed: 4 alerts on attacker events, 0 on lookalike normal events |
+| Cryptomining coverage | Rules 1 and 4 together catch 3,276 of 3,364 attacker launch attempts (97%), with 0 owner launches |
 
 | Rule | ATT&CK | Hits on the data | Validation |
 |---|---|---|---|
 | [`aws_ec2_runinstances_unapproved_region.yml`](rules/sigma/aws_ec2_runinstances_unapproved_region.yml) | [T1535](https://attack.mitre.org/techniques/T1535/), [T1496](https://attack.mitre.org/techniques/T1496/) | 2,884 | ✅ Matched prediction, owner launches excluded. ✅ Live replay tests passed |
 | [`aws_iam_credential_report_generated.yml`](rules/sigma/aws_iam_credential_report_generated.yml) | [T1087.004](https://attack.mitre.org/techniques/T1087/004/) | 1,855 | ✅ Found two compromised users, scanner tuned out. ✅ Live replay tests passed |
 | [`aws_sts_long_session_token.yml`](rules/sigma/aws_sts_long_session_token.yml) | [T1550.001](https://attack.mitre.org/techniques/T1550/001/) | 4 | ✅ 4 of 4 malicious. ✅ Live replay tests passed |
+| [`aws_ec2_runinstances_large_instance_type.yml`](rules/sigma/aws_ec2_runinstances_large_instance_type.yml) | [T1496](https://attack.mitre.org/techniques/T1496/) | 3,025 | ✅ Matched prediction. Covers 392 of Rule 1's 480 missed attempts. ✅ Live replay tests passed |
 
 Per-rule detail and evidence: [`validation/detection-results.md`](validation/detection-results.md).
 
@@ -42,6 +44,8 @@ Every one of these passed `sigma check`. Only comparing real results against a n
 7. **I nearly concluded the alert never fired.** My first log search covered the last 10 minutes, and the alert had fired 30 minutes earlier. Widening the window found it.
 8. **My alert query ran in the wrong language.** In the Kibana rule, "KQL or Lucene" is the rule type, and the query bar keeps whichever language you used last. Mine was on Lucene, so my KQL `and` and `not` were treated as search words. The credential report alert matched 25,028 events instead of 1,855, with no warning. Now every alert runs the compiled `.lucene` query in Lucene mode.
 9. **My first live alert only proved half of what it needed to.** It fired on an attacker event, but I never showed it stays quiet on a normal one. I rebuilt it and tested every rule both ways.
+10. **I miscounted the blind spot.** I wrote that 482 attacker launch attempts were inside the approved regions. 2 of the 482 were the owner's, so it was 480. I found it while hunting for Rule 4, when the numbers didn't add up.
+11. **I saved an alert with its test window.** I saved Rule 4 once with the 4000-day window I use for Test query. Its first run alerted on the 2018 data. Now I set the 5-minute window before the first save.
 
 The main thing I took from this: a rule that passes validation can still be completely broken. Predict the number, run it, compare.
 
@@ -73,9 +77,9 @@ Sigma rule  +  lab pipeline  ->  sigma convert  ->  predict hits  ->  run in Kib
 
 ### Live alerts
 
-All three rules run in Kibana every minute over a 5-minute window. Because the dataset is from 2018, a live rule would never see it. So [`scripts/replay.sh`](scripts/replay.sh) copies a real event, gives it the current time and a `labels.replay` tag, and indexes it again.
+All four rules run in Kibana every minute over a 5-minute window. Because the dataset is from 2018, a live rule would never see it. So [`scripts/replay.sh`](scripts/replay.sh) copies a real event, gives it the current time and a `labels.replay` tag, and indexes it again.
 
-I tested each rule twice. First a negative test: a real event that looks like the attack but sits just outside the rule, like a launch in an approved region or a session of exactly 12 hours. None of the three alerted. Then a positive test with the real attacker event. All three alerted about 43 seconds later. Afterwards I deleted all six test events. Rule settings: [`validation/kibana-rule.md`](validation/kibana-rule.md).
+I tested each rule twice. First a negative test: a real event that looks like the attack but sits just outside the rule, like a launch in an approved region or a session of exactly 12 hours. None of the four alerted. Then a positive test with the real attacker event. All four alerted about 43 seconds later. Afterwards I deleted every test event. Rule settings: [`validation/kibana-rule.md`](validation/kibana-rule.md).
 
 ## Repo layout
 
@@ -121,8 +125,8 @@ CHANGELOG.md                     Version history
 
 ## Next steps
 
-1. Load the other 19 files and re-run all three rules.
-2. Add a second layer for Rule 1's blind spot: 482 attacker launch attempts were inside the approved regions. Alert on very large instance types in any region.
+1. Load the other 19 files and re-run all four rules.
+2. Follow up the February 2018 attempts to launch a machine from a disk snapshot: find out whose snapshot it was, and consider a rule for it.
 3. Repeat this with my own AWS account: CloudTrail, GuardDuty, Athena and EventBridge, with Stratus Red Team generating the attacks.
 
 ## Credits

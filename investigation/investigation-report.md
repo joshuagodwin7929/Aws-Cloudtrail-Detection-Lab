@@ -119,6 +119,7 @@ Writing and testing the rules turned up things I hadn't been looking for. Detail
 
 - **A second compromised user.** The credential report rule fired for `user/Level6` as well as `user/backup`. The credential report event I replayed to test the live alert was made with Level6's access key `AKIA3Z2XBVUDFQ9TU4MD`.
 - **A second attacker IP.** The long-session rule found three more 36-hour sessions on 9 April 2018, a week before the cryptomining, all requested with the `backup` key from 206.253.241.255. That IP never came up while I was following 155.63.17.217.
+- **Attempts to launch a machine from a disk snapshot.** While building Rule 4, I found 4 `RunInstances` calls with no instance type, all with the `backup` key in us-west-2, and all failed. One on 13 October 2017 put a snapshot ID where an image ID goes (`InvalidAMIID.Malformed`). Three on 17 February 2018, within about two minutes, ended with a missing parameter, then an invalid disk mapping, then `UnauthorizedOperation`. The last two asked for snapshot `snap-83d15d668fb2941db` attached as a 100 GB disk. Attaching someone's snapshot to your own machine is a way to read their data. This is a hypothesis: I haven't checked who owns that snapshot or what was on it, and AWS refused every attempt.
 - **A session key with no logged activity.** `ASIAUAFHU71RXMFVTIUL`, one of those three, has no activity in file 00. I searched all 20 raw files with `grep`: it appears once, in the response that created it.
 
 ## 5. Visibility gaps

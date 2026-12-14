@@ -1,0 +1,1 @@
+eventSource:ec2.amazonaws.com AND eventName:RunInstances AND (requestParameters.instanceType:(*.8xlarge OR *.9xlarge OR *.10xlarge OR *.12xlarge OR *.16xlarge OR *.18xlarge OR *.24xlarge OR *.32xlarge))
