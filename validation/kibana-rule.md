@@ -1,6 +1,6 @@
 # Kibana Alert Rules
 
-All four rules are deployed as live Kibana alerts on my Elastic Stack 8.12, next to my four AD lab rules. Each one was tested with a replayed event that should alert and one that should not.
+All five rules are deployed as live Kibana alerts on my Elastic Stack 8.12, next to my four AD lab rules. Each one was tested with a replayed event that should alert and one that should not.
 
 ## Shared settings
 
@@ -27,8 +27,9 @@ Each query is pasted as is from [`../rules/elastic/`](../rules/elastic/), the fi
 | AWS IAM Credential Report Generated or Retrieved | [`aws_iam_credential_report_generated.lucene`](../rules/elastic/aws_iam_credential_report_generated.lucene) | `ALERT: IAM credential report generated or retrieved. Rule: {{rule.name}}` |
 | AWS STS Session Token Requested With Extended Duration | [`aws_sts_long_session_token.lucene`](../rules/elastic/aws_sts_long_session_token.lucene) | `ALERT: Long-lived STS session (>12h) requested. Rule: {{rule.name}}` |
 | AWS EC2 Very Large Instance Type Launched | [`aws_ec2_runinstances_large_instance_type.lucene`](../rules/elastic/aws_ec2_runinstances_large_instance_type.lucene) | `ALERT: Very large EC2 instance requested. Rule: {{rule.name}}` |
+| AWS EBS Snapshot Made Public or Shared With Another Account | [`aws_ec2_snapshot_shared.lucene`](../rules/elastic/aws_ec2_snapshot_shared.lucene) | `ALERT: EBS snapshot made public or shared. Rule: {{rule.name}}` |
 
-Before saving each rule, I set the window to 4000 days and pressed Test query. The counts matched my predictions: 2,884, 1,855, 4 and 3,025. Then I set the window back to 5 minutes.
+Before saving each rule, I set the window to 4000 days and pressed Test query. The counts matched my predictions: 2,884, 1,855, 4, 3,025 and 18. Then I set the window back to 5 minutes.
 
 **Set the real window before the first save.** I once saved Rule 4 with the 4000-day test window still set. Its first run found every 2018 launch and raised an alert on old data.
 
@@ -69,6 +70,6 @@ Run negative tests first and wait for silence, then the positive tests. If you r
 
 Make the log search cover the whole time since the event was indexed. A 5-minute search run 6 minutes later can't see an alert that fired in the first minute.
 
-Results: [`detection-results.md`](detection-results.md#live-alerts-all-three-rules) and [Rule 4](detection-results.md#live-alert-rule-4).
+Results: [`detection-results.md`](detection-results.md#live-alerts-all-three-rules) and [Rule 4](detection-results.md#live-alert-rule-4) and [Rule 5](detection-results.md#live-alert-rule-5).
 
 I keep the Elasticsearch credentials in `~/.netrc` (mode 600) on the lab VM, which is why the commands use `--netrc`. In production I'd use an API key with limited rights instead.

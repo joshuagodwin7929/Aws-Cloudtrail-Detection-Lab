@@ -119,7 +119,7 @@ Writing and testing the rules turned up things I hadn't been looking for. Detail
 
 - **A second compromised user.** The credential report rule fired for `user/Level6` as well as `user/backup`. The credential report event I replayed to test the live alert was made with Level6's access key `AKIA3Z2XBVUDFQ9TU4MD`.
 - **A second attacker IP.** The long-session rule found three more 36-hour sessions on 9 April 2018, a week before the cryptomining, all requested with the `backup` key from 206.253.241.255. That IP never came up while I was following 155.63.17.217.
-- **Attempts to launch a machine from a disk snapshot.** While building Rule 4, I found 4 `RunInstances` calls with no instance type, all with the `backup` key in us-west-2, and all failed. One on 13 October 2017 put a snapshot ID where an image ID goes (`InvalidAMIID.Malformed`). Three on 17 February 2018, within about two minutes, ended with a missing parameter, then an invalid disk mapping, then `UnauthorizedOperation`. The last two asked for snapshot `snap-83d15d668fb2941db` attached as a 100 GB disk. Attaching someone's snapshot to your own machine is a way to read their data. This is a hypothesis: I haven't checked who owns that snapshot or what was on it, and AWS refused every attempt.
+- **Public disk snapshots.** While building Rule 4, I found failed `RunInstances` calls that tried to attach snapshot `snap-83d15d668fb2941db` as a disk. Following it up showed the snapshot was the account's own: `root` created it on 28 February 2017 and made it public 9 minutes later. `root` made two more snapshots public as well. With the `backup` key, people made 289 calls about that one snapshot. All 155 attempts to use or copy it inside the account failed, and so did 15 attempts across the account's snapshots to make them public or share them with other AWS accounts. None of that mattered: a public snapshot can be copied from any AWS account, and the copy never shows up in this account's logs. Rule 5 detects it. Details in [`../validation/detection-results.md`](../validation/detection-results.md#rule-5-ebs-snapshot-made-public-or-shared).
 - **A session key with no logged activity.** `ASIAUAFHU71RXMFVTIUL`, one of those three, has no activity in file 00. I searched all 20 raw files with `grep`: it appears once, in the response that created it.
 
 ## 5. Visibility gaps
@@ -127,6 +127,7 @@ Writing and testing the rules turned up things I hadn't been looking for. Detail
 - **S3 data events aren't logged.** CloudTrail records management events by default, not data events like `GetObject`. "No logged activity" for `ASIAUAFHU71RXMFVTIUL` isn't the same as "never used". It may have been used to read S3 data.
 - **Partial data.** 1 of 20 files.
 - **Anonymised IPs.** Some IPs in the dataset can't be enriched.
+- **Copies of public snapshots.** Making a disk from a public snapshot happens in the copier's account. This account's CloudTrail shows the snapshot was public, not who copied it.
 
 ## 6. Response, if this were my account
 
@@ -136,3 +137,4 @@ Writing and testing the rules turned up things I hadn't been looking for. Detail
 4. Turn on S3 data event logging, then check what can still be checked.
 5. Disable regions the account doesn't use.
 6. Replace long-term keys with roles where possible, and rotate the rest.
+7. Make the three public snapshots private, check for any other public snapshots or images, and assume whatever was on them has been copied.

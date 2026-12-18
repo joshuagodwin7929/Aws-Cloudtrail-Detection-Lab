@@ -1,0 +1,1 @@
+(eventSource:ec2.amazonaws.com AND eventName:ModifySnapshotAttribute) AND (requestParameters.createVolumePermission.add.items.group:all OR requestParameters.createVolumePermission.add.items.userId:*)

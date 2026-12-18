@@ -1,5 +1,24 @@
 # Changelog
 
+## [v1.0.0] - 2026-12-18
+### Added
+- Rule 5, EBS snapshot made public or shared with another account (T1537).
+  18 hits: 3 public shares by the owner and 15 failed share attempts by the
+  leaked key. Live alert with negative and positive replay tests, both passed.
+- Investigation finding: the owner made 3 disk snapshots public. The leaked
+  key's 155 attempts to use or copy one of them inside the account all failed,
+  but a public snapshot can be copied from any AWS account without appearing
+  in this account's logs.
+- Evidence screenshots in `validation/evidence/12-rule-5-snapshot-shared/`,
+  with outside AWS account IDs hidden.
+
+### Changed
+- The snapshot launch attempts in the investigation report are no longer a
+  hypothesis. The snapshot was the account's own and was public.
+
+This completes the lab: five detections covering credential abuse, discovery,
+cryptomining and data exposure, each tested both ways as a live alert.
+
 ## [v0.3.0] - 2026-12-14
 ### Added
 - Rule 4, EC2 very large instance type (8xlarge and up, T1496), tested

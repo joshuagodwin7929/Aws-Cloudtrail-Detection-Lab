@@ -4,7 +4,7 @@
 
 By OKUNNUWA JOSHUA GODWIN | [LinkedIn](https://www.linkedin.com/in/okunnuwa-joshua-godwin)
 
-I loaded real AWS CloudTrail logs from an attacked account into my Elastic SIEM, hunted through them to reconstruct what happened, then turned what I found into four Sigma detections. I tested each rule against the data with a predicted hit count, then deployed all four as live Kibana alerts and tested each with a replayed attacker event and a replayed event that should stay quiet.
+I loaded real AWS CloudTrail logs from an attacked account into my Elastic SIEM, hunted through them to reconstruct what happened, then turned what I found into five Sigma detections. I tested each rule against the data with a predicted hit count, then deployed all five as live Kibana alerts and tested each with a replayed attacker event and a replayed event that should stay quiet.
 
 The logs are the public [flaws.cloud CloudTrail dataset](https://summitroute.com/downloads/flaws_cloudtrail_logs.tar) from Summit Route: 1.9 million events from a deliberately vulnerable AWS account that people attacked for over three years. flaws.cloud is a hacking challenge, so its credentials were meant to be found. The pattern it leaves is the same as a real key leaked on public GitHub: many unrelated people abusing one key.
 
@@ -18,9 +18,10 @@ If you only read one file, read the investigation: [`investigation/investigation
 | Root cause | A long-term IAM access key exposed for at least 7 months and never rotated |
 | Scope of the leaked key | 18,884 API calls from 423 distinct IPs and 748 distinct client tools |
 | Cryptomining attempt | 3,366 `RunInstances` calls, almost all in April 2018. 0 attacker instances launched |
-| Detections | 4 Sigma rules, each tested against a predicted hit count |
-| Live alerts | All 4 rules live. 8 of 8 replay tests passed: 4 alerts on attacker events, 0 on lookalike normal events |
+| Detections | 5 Sigma rules, each tested against a predicted hit count |
+| Live alerts | All 5 rules live. 10 of 10 replay tests passed: 5 alerts on the events they target, 0 on lookalike events |
 | Cryptomining coverage | Rules 1 and 4 together catch 3,276 of 3,364 attacker launch attempts (97%), with 0 owner launches |
+| Data exposure | The owner made 3 disk snapshots public. The leaked key tried 15 times to make snapshots public or share them with other accounts, and failed every time |
 
 | Rule | ATT&CK | Hits on the data | Validation |
 |---|---|---|---|
@@ -28,6 +29,7 @@ If you only read one file, read the investigation: [`investigation/investigation
 | [`aws_iam_credential_report_generated.yml`](rules/sigma/aws_iam_credential_report_generated.yml) | [T1087.004](https://attack.mitre.org/techniques/T1087/004/) | 1,855 | ✅ Found two compromised users, scanner tuned out. ✅ Live replay tests passed |
 | [`aws_sts_long_session_token.yml`](rules/sigma/aws_sts_long_session_token.yml) | [T1550.001](https://attack.mitre.org/techniques/T1550/001/) | 4 | ✅ 4 of 4 malicious. ✅ Live replay tests passed |
 | [`aws_ec2_runinstances_large_instance_type.yml`](rules/sigma/aws_ec2_runinstances_large_instance_type.yml) | [T1496](https://attack.mitre.org/techniques/T1496/) | 3,025 | ✅ Matched prediction. Covers 392 of Rule 1's 480 missed attempts. ✅ Live replay tests passed |
+| [`aws_ec2_snapshot_shared.yml`](rules/sigma/aws_ec2_snapshot_shared.yml) | [T1537](https://attack.mitre.org/techniques/T1537/) | 18 | ✅ 3 public shares by the owner, 15 failed share attempts by the leaked key. ✅ Live replay tests passed |
 
 Per-rule detail and evidence: [`validation/detection-results.md`](validation/detection-results.md).
 
@@ -46,6 +48,7 @@ Every one of these passed `sigma check`. Only comparing real results against a n
 9. **My first live alert only proved half of what it needed to.** It fired on an attacker event, but I never showed it stays quiet on a normal one. I rebuilt it and tested every rule both ways.
 10. **I miscounted the blind spot.** I wrote that 482 attacker launch attempts were inside the approved regions. 2 of the 482 were the owner's, so it was 480. I found it while hunting for Rule 4, when the numbers didn't add up.
 11. **I saved an alert with its test window.** I saved Rule 4 once with the 4000-day window I use for Test query. Its first run alerted on the 2018 data. Now I set the 5-minute window before the first save.
+12. **I only predicted one way of sharing a snapshot.** I expected at least 15 events that made a snapshot public and got 8. The other attempts shared it with specific AWS accounts instead, which uses a different field. The rule now catches both.
 
 The main thing I took from this: a rule that passes validation can still be completely broken. Predict the number, run it, compare.
 
@@ -53,6 +56,7 @@ The main thing I took from this: a rule that passes validation can still be comp
 
 - **What one of the attacker's session keys did.** A second attacker IP minted a 36-hour session key that has no logged activity anywhere in the 1.9 million events. CloudTrail doesn't record S3 data reads (`GetObject`) by default, so I can't rule out that it was used to download data.
 - **Anything outside file 00.** I loaded 100,000 of 1.9 million events. "First seen" in this repo means first seen in the data I loaded.
+- **Who copied the public snapshots.** Copying a public snapshot happens in the copier's own AWS account, so this account's CloudTrail never sees it. The logs show the snapshots were public, not who took them.
 - **How these rules behave on a real account.** This is one account with no normal business traffic to compare against.
 
 ## What I built
@@ -77,9 +81,9 @@ Sigma rule  +  lab pipeline  ->  sigma convert  ->  predict hits  ->  run in Kib
 
 ### Live alerts
 
-All four rules run in Kibana every minute over a 5-minute window. Because the dataset is from 2018, a live rule would never see it. So [`scripts/replay.sh`](scripts/replay.sh) copies a real event, gives it the current time and a `labels.replay` tag, and indexes it again.
+All five rules run in Kibana every minute over a 5-minute window. Because the dataset is from 2018, a live rule would never see it. So [`scripts/replay.sh`](scripts/replay.sh) copies a real event, gives it the current time and a `labels.replay` tag, and indexes it again.
 
-I tested each rule twice. First a negative test: a real event that looks like the attack but sits just outside the rule, like a launch in an approved region or a session of exactly 12 hours. None of the four alerted. Then a positive test with the real attacker event. All four alerted about 43 seconds later. Afterwards I deleted every test event. Rule settings: [`validation/kibana-rule.md`](validation/kibana-rule.md).
+I tested each rule twice. First a negative test: a real event that looks like the attack but sits just outside the rule, like a launch in an approved region or a session of exactly 12 hours. None of the five alerted. Then a positive test with the real event each rule targets. All five alerted, four of them about 43 seconds later. Afterwards I deleted every test event. Rule settings: [`validation/kibana-rule.md`](validation/kibana-rule.md).
 
 ## Repo layout
 
@@ -125,9 +129,8 @@ CHANGELOG.md                     Version history
 
 ## Next steps
 
-1. Load the other 19 files and re-run all four rules.
-2. Follow up the February 2018 attempts to launch a machine from a disk snapshot: find out whose snapshot it was, and consider a rule for it.
-3. Repeat this with my own AWS account: CloudTrail, GuardDuty, Athena and EventBridge, with Stratus Red Team generating the attacks.
+1. Load the other 19 files and re-run all five rules.
+2. Repeat this with my own AWS account: CloudTrail, GuardDuty, Athena and EventBridge, with Stratus Red Team generating the attacks.
 
 ## Credits
 

@@ -1,0 +1,33 @@
+title: AWS EBS Snapshot Made Public or Shared With Another Account
+id: 5d1165fd-4c59-4e31-b033-2ab39f528ba5
+status: test
+description: |
+    Detects a disk snapshot being made public or shared with another AWS
+    account. Either lets someone create a volume from it in their own account
+    and read the data, where this account's CloudTrail records nothing.
+    Failed attempts are kept on purpose: in the flaws.cloud data a leaked key
+    tried 15 times to share snapshots, and every attempt is worth knowing about.
+references:
+    - https://attack.mitre.org/techniques/T1537/
+author: Okunnuwa Joshua Godwin
+date: 2026-12-14
+tags:
+    - attack.exfiltration
+    - attack.t1537
+logsource:
+    product: aws
+    service: cloudtrail
+detection:
+    selection:
+        eventSource: ec2.amazonaws.com
+        eventName: ModifySnapshotAttribute
+    selection_public:
+        requestParameters.createVolumePermission.add.items.group: all
+    selection_account:
+        requestParameters.createVolumePermission.add.items.userId: '*'
+    condition: selection and (selection_public or selection_account)
+falsepositives:
+    - Sharing with the organisation's own backup or disaster recovery accounts.
+      Filter those account IDs once you know them. Public sharing should almost
+      never be legitimate.
+level: high

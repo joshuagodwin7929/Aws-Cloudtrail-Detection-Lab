@@ -10,6 +10,7 @@ Each rule was tested the same way: predict the hit count from the hunt, run the 
 | IAM credential report | about 1,855 after tuning | 1,855 | `user/backup` and `user/Level6` |
 | STS session with extended duration | 4 | 4 | All four from the leaked `backup` key |
 | EC2 very large instance type | 3,025 | 3,025 | Attacker launches of 8xlarge and up, 392 of them inside the approved regions |
+| EBS snapshot made public or shared | at least 15, then at least 17 | 18 | 3 public shares by the owner, 15 failed attempts by the leaked key |
 
 ## Rule 1: EC2 launch in an unapproved region
 
@@ -202,6 +203,46 @@ The compiled query matched 3,025, and the build changed none of the other three 
 | Missed | 88 small machines inside the approved regions |
 | Owner launches alerted on | 0 |
 
+## Rule 5: EBS snapshot made public or shared
+
+[`aws_ec2_snapshot_shared.yml`](../rules/sigma/aws_ec2_snapshot_shared.yml) | T1537 | High
+
+This rule came from following up the failed launches in the Rule 4 hunt that tried to attach snapshot `snap-83d15d668fb2941db`.
+
+**312 events mention that snapshot.** I expected 2. The first one is `root` creating it on 28 February 2017, so it was the account's own snapshot.
+
+![312 events](evidence/12-rule-5-snapshot-shared/01-snapshot-312-events-root-created-it.png)
+
+**The owner made it public.** 9 minutes after creating it, `root` called `ModifySnapshotAttribute` and added `createVolumePermission` for `group: all`. Anyone with an AWS account could then make a disk from it in their own account, and this account's CloudTrail would record nothing.
+
+![made public](evidence/12-rule-5-snapshot-shared/02-root-made-snapshot-public.png)
+
+| Identity | Calls | What they did |
+|---|---|---|
+| `root` | 19, 0 failed | Created, tagged, made public, checked |
+| `user/backup` | 289 | 134 calls to look at it, 10 failed. 155 calls to use or copy it, **all 155 failed** |
+| `user/Level6` | 4, 0 failed | Checked its sharing settings |
+
+![by identity](evidence/12-rule-5-snapshot-shared/03-snapshot-calls-by-identity.png)
+
+The 155 failures don't mean the data was safe. The snapshot was already public, so nobody needed this account's key to copy it.
+
+**Predicting the rule's hits.** I counted 15 `ModifySnapshotAttribute` calls on this snapshot, so I predicted at least 15 calls that made a snapshot public. I got 8, across four snapshots. `root` made **three** snapshots public, not one.
+
+![8 public](evidence/12-rule-5-snapshot-shared/04-public-attempts-three-snapshots-by-root.png)
+
+The other 10 calls on this snapshot used `userId` instead of `group: all`: attempts to share it with one AWS account, most likely the caller's own. 7 named outside accounts (5 different ones), 1 named this account, 1 named `123`, and 1 was empty. All failed. I've hidden the outside account IDs in the screenshot. They belong to other people and the repo doesn't need them.
+
+![share attempts](evidence/12-rule-5-snapshot-shared/05-share-attempts-account-ids-redacted.png)
+
+So the rule matches both forms: `group: all` (public) or any `userId` (shared with an account). The empty one shares nothing and shouldn't match. Prediction: at least 17. Result: 18, with `root` 3 (all succeeded) and `backup` 15 (all failed). My count of 17 only covered one snapshot.
+
+![18 hits](evidence/12-rule-5-snapshot-shared/06-both-forms-18-hits.png)
+![sigma check](evidence/12-rule-5-snapshot-shared/07-sigma-check-and-checksum.png)
+![build](evidence/12-rule-5-snapshot-shared/08-build-compiled-18.png)
+
+I kept failed attempts, like Rules 1 and 4. 15 refused attempts to share a snapshot is worth an analyst's time even though none worked.
+
 ## First live alert (Rule 3, 8 Dec 2026)
 
 I deployed Rule 3 first, on its own. Settings now: [`kibana-rule.md`](kibana-rule.md).
@@ -333,4 +374,26 @@ Rule 1 stayed silent for both, so the positive was caught by Rule 4 alone.
 **An alert at 04:08:31 that no test caused.** It came 13 minutes before the negative test. I had saved the rule once with the 4000-day test window still set, so its first run found the 2018 launches and alerted. After I set the window to 5 minutes it stayed quiet apart from the positive test. Now I set the real window before the first save.
 
 Cleanup deleted the 2 test events, and the index went back to 100,000.
+
+## Live alert: Rule 5
+
+Deployed on 15 December 2026 in Lucene mode, with the same settings as the others. Test query over 4000 days: 18. This time I set the 5-minute window before the first save, and the log showed no alert on the 2018 data afterwards.
+
+![test query](evidence/12-rule-5-snapshot-shared/09-kibana-test-query-18.png)
+![nine rules](evidence/12-rule-5-snapshot-shared/10-nine-rules-enabled.png)
+![baseline](evidence/12-rule-5-snapshot-shared/11-baseline-no-alert-after-save.png)
+
+| Test | Replayed event | Result |
+|---|---|---|
+| r5-negative | `ModifySnapshotAttribute` on the same snapshot by `user/backup`, with an empty `add` that shares nothing. Indexed 12:42:30 | ✅ No alert |
+| r5-positive | `root` making `snap-83d15d668fb2941db` public | ✅ Alerted at 12:46:46 |
+
+![negative](evidence/12-rule-5-snapshot-shared/12-negative-test-no-alert.png)
+![positive](evidence/12-rule-5-snapshot-shared/13-positive-alert-fired.png)
+
+The log search after the positive covered 12:38 onwards, which includes the negative event, and showed only the one Rule 5 alert. I didn't save the positive event's exact `eventTime`, so I can't give the delay to the second. It was indexed after 12:44.
+
+The index is back to 100,000 events.
+
+![count](evidence/12-rule-5-snapshot-shared/14-count-back-to-100000.png)
 
